@@ -104,11 +104,60 @@ while true; do
       ;;
 
     "4.")
-      # Leave for the other contributor
+      if [[ -z "$Usnm" || -z "$MASTER_KEY" ]]; then
+        whiptail --title "Master Key Required" --msgbox "Please log in or register in Option 1 first." 10 50
+        continue
+      fi
+
+      Domain=$(whiptail --title "Edit Password" --inputbox "Enter the domain name to update (e.g., github.com):" 15 60 3>&1 1>&2 2>&3) || continue
+      [[ -z "$Domain" ]] && continue
+
+      # Verify the domain exists for this user before asking for a new password
+      if ! ExistingRecord=$(getPassword "$Usnm" "$Domain" 2>/dev/null) || [[ -z "$ExistingRecord" ]]; then
+        whiptail --title "Not Found" --msgbox "No existing password found for $Domain under user $Usnm." 10 50
+        continue
+      fi
+
+      NewPswd=$(whiptail --title "New Password" --passwordbox "Enter the new password for $Domain:" 15 60 3>&1 1>&2 2>&3) || continue
+      [[ -z "$NewPswd" ]] && continue
+
+      if EncryptedOutput=$(encrypt "$MASTER_KEY" "$NewPswd" 2>/dev/null); then
+        IFS='|' read -r encPass iv epoch <<< "$EncryptedOutput"
+          db_cmd="addPassword"
+
+
+        if "$db_cmd" "$Usnm" "$Domain" "$encPass" "$iv" "$epoch"; then
+          whiptail --title "Updated" --msgbox "Password updated successfully for $Domain." 10 50
+        else
+          whiptail --title "Update Error" --msgbox "Failed to update password for $Domain." 10 50
+        fi
+      else
+        whiptail --title "Encryption Error" --msgbox "Failed to encrypt new password for $Domain." 10 50
+      fi
+      unset NewPswd
       ;;
 
     "5.")
-      # Leave for the other contributor
+      if [[ -z "$Usnm" || -z "$MASTER_KEY" ]]; then
+        whiptail --title "Master Key Required" --msgbox "Please log in or register in Option 1 first." 10 50
+        continue
+      fi
+
+      # Check for standard naming conventions in database.sh (listDomains or getDomains)
+      if declare -f listDomains >/dev/null; then
+        domain_list=$(listDomains "$Usnm" 2>/dev/null)
+      elif declare -f getDomains >/dev/null; then
+        domain_list=$(getDomains "$Usnm" 2>/dev/null)
+      else
+        whiptail --title "Configuration Error" --msgbox "No domain listing function found in database.sh." 10 50
+        continue
+      fi
+
+      if [[ -z "$domain_list" ]]; then
+        whiptail --title "Stored Domains" --msgbox "No domains stored yet for user $Usnm." 10 50
+      else
+        whiptail --title "Stored Domains for $Usnm" --scrolltext --msgbox "$domain_list" 18 60
+      fi
       ;;
 
     "6.")
