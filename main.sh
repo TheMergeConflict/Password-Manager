@@ -9,11 +9,33 @@ SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 # prevent whiptail exit from crashing
 set +e
 
-# Initialize database if your database.sh defines init_db 
-init_db
-
+AUDIT_PID=""
 Usnm=""
 MASTER_KEY=""
+
+audit_log() {
+  bash "$SCRIPT_DIR/audit.sh" "$@" >/dev/null 2>&1 || true
+}
+
+cleanup() {
+  audit_log "APP_EXIT" "user=${Usnm:-none}"
+  if [[ -n "${AUDIT_PID:-}" ]] && kill -0 "$AUDIT_PID" 2>/dev/null; then
+    kill "$AUDIT_PID" 2>/dev/null || true
+    wait "$AUDIT_PID" 2>/dev/null || true
+  fi
+}
+trap cleanup EXIT INT TERM
+
+# Initialize database before starting audit watcher (triggers require tables to exist)
+if ! init_db; then
+  echo "Failed to initialize database." >&2
+  exit 1
+fi
+
+export DB_FILE
+bash "$SCRIPT_DIR/audit.sh" watch >/dev/null 2>&1 &
+AUDIT_PID=$!
+audit_log "APP_START"
 
 while true; do
   CHOICE=$(whiptail --title "Password Manager" --menu "Logged in as: ${Usnm:-None}\n\nHow may I be of help today?" 17 60 6 \
@@ -39,8 +61,10 @@ while true; do
         if [[ "$computed_hash" == "$stored_hash" ]]; then
           Usnm="$inputUser"
           MASTER_KEY="$Pswd"
+          audit_log "LOGIN_SUCCESS" "user=$Usnm"
           whiptail --title "Login Successful" --msgbox "Welcome back, $Usnm!" 10 50
         else
+          audit_log "LOGIN_FAILED" "user=$inputUser"
           whiptail --title "Access Denied" --msgbox "Invalid password for existing user." 10 50
         fi
       else
@@ -51,8 +75,10 @@ while true; do
         if addUser "$inputUser" "$salt" "$authHash" "$epoch"; then
           Usnm="$inputUser"
           MASTER_KEY="$Pswd"
+          audit_log "USER_REGISTERED" "user=$Usnm"
           whiptail --title "User Registered" --msgbox "Account created successfully for $Usnm!" 10 50
         else
+          audit_log "USER_REGISTER_FAILED" "user=$inputUser"
           whiptail --title "Registration Error" --msgbox "Failed to register user $inputUser." 10 50
         fi
       fi
@@ -69,16 +95,19 @@ while true; do
       [[ -z "$Domain" ]] && continue
 
       if ! PassRecord=$(getPassword "$Usnm" "$Domain" 2>/dev/null) || [[ -z "$PassRecord" ]]; then
+        audit_log "PASSWORD_LOOKUP_NOT_FOUND" "user=$Usnm domain=$Domain"
         whiptail --title "Not Found" --msgbox "No password found for $Domain under user $Usnm." 10 50
         continue
       fi
 
       IFS='|' read -r encPass iv epoch <<< "$PassRecord"
       if ! plainPass=$(decrypt "$MASTER_KEY" "$encPass" "$iv" "$epoch" 2>/dev/null); then
+        audit_log "PASSWORD_DECRYPT_FAILED" "user=$Usnm domain=$Domain"
         whiptail --title "Decryption Error" --msgbox "Failed to decrypt password for $Domain." 10 50
         continue
       fi
 
+      audit_log "PASSWORD_LOOKUP" "user=$Usnm domain=$Domain"
       whiptail --title "Domain Password" --msgbox "User: $Usnm\nDomain: $Domain\nPassword: $plainPass" 12 60
       unset plainPass
       ;;
@@ -98,11 +127,14 @@ while true; do
       if EncryptedOutput=$(encrypt "$MASTER_KEY" "$DomainPswd" 2>/dev/null); then
         IFS='|' read -r encPass iv epoch <<< "$EncryptedOutput"
         if addPassword "$Usnm" "$Domain" "$encPass" "$iv" "$epoch"; then
+          audit_log "PASSWORD_ADDED" "user=$Usnm domain=$Domain"
           whiptail --title "Saved" --msgbox "Password stored for $Domain." 10 50
         else
+          audit_log "PASSWORD_ADD_FAILED" "user=$Usnm domain=$Domain"
           whiptail --title "Save Error" --msgbox "Failed to save password for $Domain." 10 50
         fi
       else
+        audit_log "PASSWORD_ADD_FAILED" "user=$Usnm domain=$Domain reason=encrypt_error"
         whiptail --title "Encryption Error" --msgbox "Failed to encrypt password for $Domain." 10 50
       fi
       unset DomainPswd
@@ -119,6 +151,7 @@ while true; do
 
       # Verify the domain exists for this user before asking for a new password
       if ! ExistingRecord=$(getPassword "$Usnm" "$Domain" 2>/dev/null) || [[ -z "$ExistingRecord" ]]; then
+        audit_log "PASSWORD_EDIT_NOT_FOUND" "user=$Usnm domain=$Domain"
         whiptail --title "Not Found" --msgbox "No existing password found for $Domain under user $Usnm." 10 50
         continue
       fi
@@ -132,11 +165,14 @@ while true; do
 
 
         if "$db_cmd" "$Usnm" "$Domain" "$encPass" "$iv" "$epoch"; then
+          audit_log "PASSWORD_UPDATED" "user=$Usnm domain=$Domain"
           whiptail --title "Updated" --msgbox "Password updated successfully for $Domain." 10 50
         else
+          audit_log "PASSWORD_UPDATE_FAILED" "user=$Usnm domain=$Domain"
           whiptail --title "Update Error" --msgbox "Failed to update password for $Domain." 10 50
         fi
       else
+        audit_log "PASSWORD_UPDATE_FAILED" "user=$Usnm domain=$Domain reason=encrypt_error"
         whiptail --title "Encryption Error" --msgbox "Failed to encrypt new password for $Domain." 10 50
       fi
       unset NewPswd
@@ -151,11 +187,13 @@ while true; do
       # Check for standard naming conventions in database.sh (listDomains or getDomains)
       if declare -f listDomains >/dev/null; then
         if ! domain_list=$(listDomains "$Usnm" 2>/dev/null); then
+          audit_log "LIST_DOMAINS_FAILED" "user=$Usnm"
           whiptail --title "Database Error" --msgbox "Failed to retrieve stored domains for $Usnm." 10 50 || true
           continue
         fi
       elif declare -f getDomains >/dev/null; then
         if ! domain_list=$(getDomains "$Usnm" 2>/dev/null); then
+          audit_log "LIST_DOMAINS_FAILED" "user=$Usnm"
           whiptail --title "Database Error" --msgbox "Failed to retrieve stored domains for $Usnm." 10 50 || true
           continue
         fi
@@ -163,6 +201,8 @@ while true; do
         whiptail --title "Configuration Error" --msgbox "No domain listing function found in database.sh." 10 50 || true
         continue
       fi
+
+      audit_log "LIST_DOMAINS" "user=$Usnm"
 
       if [[ -z "$domain_list" ]]; then
         whiptail --title "Stored Domains" --msgbox "No domains stored yet for user $Usnm." 10 50 || true
