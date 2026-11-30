@@ -1,8 +1,13 @@
 #!/bin/bash
 
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+
 # Source helper scripts directly so secrets/salts/hashes stay in-process
-. ./database.sh
-. ./encryption.sh
+. "$SCRIPT_DIR/database.sh"
+. "$SCRIPT_DIR/encryption.sh"
+
+# prevent whiptail exit from crashing
+set +e
 
 # Initialize database if your database.sh defines init_db 
 init_db
@@ -145,18 +150,24 @@ while true; do
 
       # Check for standard naming conventions in database.sh (listDomains or getDomains)
       if declare -f listDomains >/dev/null; then
-        domain_list=$(listDomains "$Usnm" 2>/dev/null)
+        if ! domain_list=$(listDomains "$Usnm" 2>/dev/null); then
+          whiptail --title "Database Error" --msgbox "Failed to retrieve stored domains for $Usnm." 10 50 || true
+          continue
+        fi
       elif declare -f getDomains >/dev/null; then
-        domain_list=$(getDomains "$Usnm" 2>/dev/null)
+        if ! domain_list=$(getDomains "$Usnm" 2>/dev/null); then
+          whiptail --title "Database Error" --msgbox "Failed to retrieve stored domains for $Usnm." 10 50 || true
+          continue
+        fi
       else
-        whiptail --title "Configuration Error" --msgbox "No domain listing function found in database.sh." 10 50
+        whiptail --title "Configuration Error" --msgbox "No domain listing function found in database.sh." 10 50 || true
         continue
       fi
 
       if [[ -z "$domain_list" ]]; then
-        whiptail --title "Stored Domains" --msgbox "No domains stored yet for user $Usnm." 10 50
+        whiptail --title "Stored Domains" --msgbox "No domains stored yet for user $Usnm." 10 50 || true
       else
-        whiptail --title "Stored Domains for $Usnm" --scrolltext --msgbox "$domain_list" 18 60
+        whiptail --title "Stored Domains for $Usnm" --scrolltext --msgbox -- "$domain_list" 18 60 || true
       fi
       ;;
 
