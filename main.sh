@@ -14,15 +14,15 @@ Usnm=""
 MASTER_KEY=""
 
 audit_log() {
-  bash "$SCRIPT_DIR/audit.sh" "$@" >/dev/null 2>&1 || true
+  AUDIT_QUIET=1 bash "$SCRIPT_DIR/audit.sh" "$@" >/dev/null 2>&1 || true
 }
 
 cleanup() {
-  audit_log "APP_EXIT" "user=${Usnm:-none}"
   if [[ -n "${AUDIT_PID:-}" ]] && kill -0 "$AUDIT_PID" 2>/dev/null; then
     kill "$AUDIT_PID" 2>/dev/null || true
     wait "$AUDIT_PID" 2>/dev/null || true
   fi
+  audit_log "APP_EXIT" "user=${Usnm:-none}"
 }
 trap cleanup EXIT INT TERM
 
@@ -33,7 +33,7 @@ if ! init_db; then
 fi
 
 export DB_FILE
-bash "$SCRIPT_DIR/audit.sh" watch >/dev/null 2>&1 &
+AUDIT_QUIET=1 bash "$SCRIPT_DIR/audit.sh" watch >/dev/null 2>&1 &
 AUDIT_PID=$!
 audit_log "APP_START"
 

@@ -2,6 +2,9 @@
 *.db
 *.db-*
 
+# logs
+*.log
+
 # os
 *.swp
 *~

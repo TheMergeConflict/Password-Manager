@@ -8,7 +8,11 @@ LOG_FILE="${AUDIT_LOG_FILE:-activity.log}"
 log_event() {
     local line="$(date '+%Y-%m-%dT%H:%M:%S%z') -- $*"
     umask 077
-    echo "$line" | tee -a "$LOG_FILE"
+    if [[ "${AUDIT_QUIET:-0}" == "1" ]]; then
+        printf '%s\n' "$line" >> "$LOG_FILE"
+    else
+        echo "$line" | tee -a "$LOG_FILE"
+    fi
     chmod 600 "$LOG_FILE"
 }
 
@@ -44,13 +48,25 @@ CREATE TRIGGER audit_pass_d AFTER DELETE ON passwords BEGIN
 SQL
 chmod 600 "$DB_FILE"
 
-while true; do
+flush_audit() {
+    local rows
     rows=$(sqlite3 -cmd ".timeout 5000" -noheader -separator "$(printf '\t')" "$DB_FILE" \
-        "DELETE FROM __audit RETURNING id,event;")
+        "DELETE FROM __audit RETURNING id,event;") || return 0
     if [[ -n "$rows" ]]; then
         while IFS=$'\t' read -r id event; do
             log_event "DATABASE_CHANGE -- $event"
         done <<< "$rows"
     fi
-    sleep "${POLL_SECONDS:-1}"
+}
+
+cleanup_watch() {
+    flush_audit
+    exit 0
+}
+trap cleanup_watch TERM INT
+
+while true; do
+    flush_audit
+    sleep "${POLL_SECONDS:-1}" &
+    wait $! 2>/dev/null || true
 done
